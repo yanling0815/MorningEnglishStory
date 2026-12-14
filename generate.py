@@ -51,7 +51,7 @@ NEWS_FEED = ENV("NEWS_FEED") or "https://feeds.bbci.co.uk/newsround/rss.xml"
 MUSIC_ON = (ENV("MUSIC") or "on").lower() != "off"      # set variable MUSIC=off to disable
 MUSIC_GAIN_DB = float(ENV("MUSIC_GAIN_DB") or 0)         # make music louder (+) or softer (-)
 MUSIC_DIR = Path(ENV("MUSIC_DIR") or "music")            # optional own files, see README
-SERIAL_ON = (ENV("SERIAL") or "on").lower() != "off"       # weekend serial story (Sat + Sun)
+SERIAL_ON = (ENV("SERIAL") or "off").lower() in ("on", "1", "true", "yes")   # weekend serial story (Sat + Sun), off by default; set SERIAL=on to bring it back
 SERIAL_CHAPTERS = int(ENV("SERIAL_CHAPTERS") or 6)         # one serial = 6 chapters = 3 weekends
 MATH_ON = (ENV("MATH") or "on").lower() != "off"              # multiplication practice (Chinese)
 MATH_THINK_SECONDS = float(ENV("MATH_THINK_SECONDS") or 6)    # silence for the child to think
@@ -944,10 +944,15 @@ MATH_TIPS = {
 
 
 OPS = {"+": "加", "-": "減", "*": "乘以", "/": "除以"}
-MATH_FOCUS = (ENV("MATH_FOCUS") or "fractions").lower()     # fractions | mixed (older topics: A, C, D, F)
+MATH_FOCUS = (ENV("MATH_FOCUS") or "both").lower()     # both (fractions + four operations) | fractions | mixed (older four-operation topics only)
 MATH_KINDS = ["A", "C", "D", "F"]       # A order of operations, C distributive law, D chain division, F find the mistake
 FRACTION_ROTATION = ["R", "L", "T", "S", "L", "G"]   # six non-times-table days: reduce/expand, LCM speed, common denominator, add/subtract, LCM speed, spot the mistake
 MATH_LCM_SECONDS = float(ENV("MATH_LCM_SECONDS") or 4)
+MATH_ROTATIONS = {
+    "both": ["L", "A", "T", "C", "S", "D", "L", "F", "R", "A", "S", "G"],   # 12 non-Wednesday days: fractions and four operations take turns
+    "fractions": FRACTION_ROTATION,
+    "mixed": MATH_KINDS,
+}
 MATH_MULT_DAY = int(ENV("MATH_MULT_DAY") or 2)     # weekday of the times-table day (0 = Monday ... 2 = Wednesday)
 KIND_NAMES = {"R": "reduce and expand fractions", "L": "lowest common multiple speed drill",
               "T": "common denominators", "S": "adding and subtracting fractions", "G": "spot the fraction mistake",
@@ -959,23 +964,24 @@ def _say(parts) -> str:
     return "".join(zh_num(p) if isinstance(p, int) else OPS[p] for p in parts)
 
 
-def _q_order(rng, level):
-    """(question words, explanation, answer): level 0 two steps, 1 subtraction, 2 three steps."""
+def _q_order(rng, level, pl=0):
+    """(question words, explanation, answer): level 0 two steps, 1 subtraction, 2 three steps. pl = progress, bigger numbers."""
+    big = [20, 40, 60][pl]; mx = [6, 8, 9][pl]
     if level == 0 and rng.random() < 0.5:
-        c = rng.randint(2, 5); q = rng.randint(2, 9); bb = c * q; a = rng.randint(2, 20)
+        c = rng.randint(2, [5, 6, 8][pl]); q = rng.randint(2, [9, 9, 12][pl]); bb = c * q; a = rng.randint(2, big)
         return (_say([a, "+", bb, "/", c]),
                 f"先算{zh_num(bb)}除以{zh_num(c)}，等於{zh_num(q)}，再加{zh_num(a)}，答案是{zh_num(a + q)}。", a + q)
     if level == 0:
-        bb = rng.randint(2, 9); c = rng.randint(2, 9); a = rng.randint(2, 20)
+        bb = rng.randint(2, max(9, mx)); c = rng.randint(2, max(9, mx)); a = rng.randint(2, big)
         return (_say([a, "+", bb, "*", c]),
                 f"先算{zh_num(bb)}乘以{zh_num(c)}，等於{zh_num(bb * c)}，再加{zh_num(a)}，答案是{zh_num(a + bb * c)}。",
                 a + bb * c)
     if level == 1:
-        bb = rng.randint(2, 6); c = rng.randint(2, 6); a = bb * c + rng.randint(2, 15)
+        bb = rng.randint(2, mx); c = rng.randint(2, mx); a = bb * c + rng.randint(2, [15, 30, 40][pl])
         return (_say([a, "-", bb, "*", c]),
                 f"先算{zh_num(bb)}乘以{zh_num(c)}，等於{zh_num(bb * c)}，再用{zh_num(a)}減掉{zh_num(bb * c)}，"
                 f"答案是{zh_num(a - bb * c)}。", a - bb * c)
-    bb = rng.randint(2, 6); c = rng.randint(2, 6); a = rng.randint(3, 20)
+    bb = rng.randint(2, mx); c = rng.randint(2, mx); a = rng.randint(3, big)
     d = rng.randint(2, a + bb * c - 2)
     x = bb * c; y = a + x
     return (_say([a, "+", bb, "*", c, "-", d]),
@@ -983,9 +989,9 @@ def _q_order(rng, level):
             f"再減{zh_num(d)}，答案是{zh_num(y - d)}。", y - d)
 
 
-def _q_distrib(rng, n, level):
+def _q_distrib(rng, n, level, pl=0):
     if level < 2:
-        k = rng.randint(2, 5) if level == 0 else rng.randint(3, 6)
+        k = rng.randint(2, min(9, 5 + 2 * pl)) if level == 0 else rng.randint(3, min(9, 6 + 2 * pl))
         m = 10 + k
         return (f"{zh_num(n)}乘以{zh_num(m)}",
                 f"{zh_num(n)}乘以{zh_num(m)}，拆成{zh_num(n)}乘以十，加上{zh_num(n)}乘以{zh_num(k)}。"
@@ -995,9 +1001,11 @@ def _q_distrib(rng, n, level):
             f"{zh_num(n * 10)}減{zh_num(n)}，等於{zh_num(n * 9)}。", n * 9)
 
 
-def _q_chain(rng, level):
-    bb = rng.choice([2, 3, 4, 5]); c = rng.choice([2, 3, 4, 5])
-    r = rng.randint(*[(2, 5), (3, 8), (4, 10)][level])
+def _q_chain(rng, level, pl=0):
+    divs = [[2, 3, 4, 5], [2, 3, 4, 5, 6], [2, 3, 4, 5, 6, 8]][pl]
+    bb = rng.choice(divs); c = rng.choice(divs)
+    lo, hi = [(2, 5), (3, 8), (4, 10)][level]
+    r = rng.randint(lo, hi + 2 * pl)
     a = r * bb * c
     return (f"{zh_num(a)}除以{zh_num(bb)}，再除以{zh_num(c)}",
             f"先算{zh_num(a)}除以{zh_num(bb)}，等於{zh_num(a // bb)}，再除以{zh_num(c)}，等於{zh_num(r)}。"
@@ -1041,11 +1049,12 @@ PAIRS = {
     0: [(2, 4), (3, 6), (2, 6), (4, 8), (3, 9), (2, 8), (5, 10), (4, 12), (6, 12)],     # one is a multiple of the other
     1: [(2, 3), (3, 4), (2, 5), (3, 5), (4, 5), (5, 6)],                                 # small, no common factor
     2: [(4, 6), (6, 8), (4, 10), (6, 9), (8, 12), (9, 12), (6, 10), (8, 10), (10, 12)],  # need a real least common multiple
+    3: [(6, 15), (10, 15), (12, 18), (9, 15), (8, 18)],                                  # a little beyond 12, top level only
 }
 
 
 def _pair_pool(lv: int) -> list:
-    return {0: PAIRS[0] + PAIRS[1][:3], 1: PAIRS[1] + PAIRS[2][:3], 2: PAIRS[1][2:] + PAIRS[2]}[lv]
+    return {0: PAIRS[0] + PAIRS[1][:3], 1: PAIRS[1] + PAIRS[2][:3], 2: PAIRS[1][2:] + PAIRS[2] + PAIRS[3]}[lv]
 
 
 def _proper(rng, d: int, unit: bool = False) -> int:
@@ -1188,8 +1197,37 @@ def _fraction_mistakes(rng, lv: int):
     return rounds
 
 
+def think_ms(pl: int) -> int:
+    """Thinking time gets a little shorter as the level goes up (6 s, 5 s, 4 s with the default setting)."""
+    return int(max(3.0, MATH_THINK_SECONDS - pl) * 1000)
+
+
+def arith_pieces(kind: str, pl: int, rng) -> list:
+    gap = think_ms(pl)
+    ordinal = ["第一題", "第二題", "第三題", "第四題"]
+    nq = 3 if pl < 2 else 4                               # one more question at the top level
+    pieces = [(MATH_INTRO[kind], 900)]
+    if kind == "F":
+        for i, (q, ex) in enumerate(_mistake_rounds(rng)):
+            pieces.append((f"第{zh_num(i + 1)}回。機器人小圓說：{q}。你覺得哪裡怪怪的？", gap))
+            pieces.append((ex, 700))
+    else:
+        if kind == "A":
+            items = [_q_order(rng, lv, pl) for lv in [0, 1, 2, 2][:nq]]
+        elif kind == "C":
+            pool = [12, 13, 14, 15, 16, 17, 18, 19, 25] + ([21, 23, 24, 27, 29] if pl >= 1 else [])
+            items = [_q_distrib(rng, n, lv, pl) for n, lv in zip(rng.sample(pool, nq), [0, 1, 1, 2][:nq] if nq == 4 else [0, 1, 2])]
+        else:
+            items = [_q_chain(rng, lv, pl) for lv in [0, 1, 2, 2][:nq]]
+        for i, (q, ex, _) in enumerate(items):
+            pieces.append((f"{ordinal[i]}，{q}，等於多少？", gap))
+            pieces.append((f"時間到！{ex}", 700))
+    pieces[-1] = (pieces[-1][0] + "你做得很棒！", 500)
+    return pieces
+
+
 def fraction_pieces(kind: str, lv: int, rng) -> list:
-    gap = int(MATH_THINK_SECONDS * 1000)
+    gap = think_ms(lv)
     ordinal = ["第一題", "第二題", "第三題", "第四題", "第五題"]
     pieces = [(FRACTION_INTRO[kind], 900)]
     if kind in ("R", "T"):
@@ -1198,13 +1236,13 @@ def fraction_pieces(kind: str, lv: int, rng) -> list:
             pieces.append((f"{ordinal[i]}，{q}", gap))
             pieces.append((f"時間到！{ex}", 700))
     elif kind == "L":
-        lg = int(MATH_LCM_SECONDS * 1000)
+        lg = int(max(2.5, MATH_LCM_SECONDS - 0.5 * lv) * 1000)
         for i, (q, ex) in enumerate(_pieces_lcm(rng, lv)):
             pieces.append((f"{ordinal[i]}，{q}", lg))
             pieces.append((f"時間到！{ex}", 500))
     elif kind == "S":
         for text, step, _ in _pieces_addsub(rng, lv):
-            pieces.append((text, {"ask1": 4000, "ask2": gap, "ans": 800}[step]))
+            pieces.append((text, {"ask1": max(3000, 4000 - 500 * lv), "ask2": gap, "ans": 800}[step]))
     else:
         for i, (q, ex) in enumerate(_fraction_mistakes(rng, lv)):
             pieces.append((f"第{zh_num(i + 1)}回。機器人小圓說：{q}。你覺得哪裡怪怪的？", gap))
@@ -1241,29 +1279,13 @@ def math_plan(today: dt.date, history: dict) -> dict:
         if mprev:
             plan["review"] = (mprev[-1]["math_base"], r2.choice(range(2, 7)))
         return plan
-    if MATH_FOCUS != "mixed":
-        done = [e for e in prev if e.get("math_kind") in FRACTION_ROTATION]
-        kind = FRACTION_ROTATION[len(done) % len(FRACTION_ROTATION)]
-        times = sum(1 for e in prev if e.get("math_kind") == kind)
-        lv = min(2, times // 3)                           # a little harder every three times
-        plan.update(kind=kind, level=lv, pieces=fraction_pieces(kind, lv, rng))
-        return plan
-    done = [e for e in prev if e.get("math_kind") in MATH_KINDS]
-    kind = MATH_KINDS[len(done) % len(MATH_KINDS)]
-    plan["kind"] = kind
-    items = []                                           # (question words, answer words)
-    if kind == "A":
-        for lv in range(3):
-            q, ex, _ = _q_order(rng, lv); items.append((q, ex))
-    elif kind == "C":
-        for lv, n in enumerate(rng.sample([12, 13, 14, 15, 16, 17, 18, 19, 25], 3)):
-            q, ex, _ = _q_distrib(rng, n, lv); items.append((q, ex))
-    elif kind == "D":
-        for lv in range(3):
-            q, ex, _ = _q_chain(rng, lv); items.append((q, ex))
-    else:
-        items = _mistake_rounds(rng)
-    plan["items"] = items
+    rotation = MATH_ROTATIONS.get(MATH_FOCUS, MATH_ROTATIONS["both"])
+    done = [e for e in prev if e.get("math_kind") in set(rotation)]
+    kind = rotation[len(done) % len(rotation)]
+    times = sum(1 for e in prev if e.get("math_kind") == kind)
+    pl = min(2, times // 2)                               # a little harder (and faster) every two times
+    maker = fraction_pieces if kind in "RLTSG" and kind != "F" else arith_pieces
+    plan.update(kind=kind, level=pl, pieces=maker(kind, pl, rng))
     return plan
 
 
