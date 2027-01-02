@@ -314,6 +314,8 @@ Required structure (use these segment ids, in this order):
 4. "vocab_1" to "vocab_4": one target word each. Shape: {"id": "vocab_1", "word": "journey", "meaning": "A journey is a trip from one place to another.", "example": "Our journey to the mountains took three hours.", "pause_after": 4.0}. "word" is one single word. "meaning" is one short simple sentence. "example" is one sentence. Do NOT write the spelling; the program spells the word aloud by itself. The program also introduces this section itself as "four cool words from today's story", so never write an introduction for it.
 5. "outro" (about 35 words): praise the child, one sentence recalling today's topic, say goodbye and "see you tomorrow". pause_after 0. Same shape as greeting.
 
+6. Also add "reading_questions": exactly 3 questions for a reader who has the written news and story text in front of them: two true/false statements (one true, one false) and one three-option multiple choice question. Every answer must be clearly stated in the news or story text. Simple A2 to B1 English. These are written notes, not spoken.
+
 The whole script must be about 700 words (between 620 and 850).
 
 Output ONLY valid JSON, nothing else, in exactly this shape:
@@ -324,6 +326,11 @@ Output ONLY valid JSON, nothing else, in exactly this shape:
   "news_used": true,
   "news_headline": "the original headline you used, or empty string",
   "new_words": ["word1", "word2", "word3", "word4"],
+  "reading_questions": [
+    {"type": "tf", "q": "a true statement", "answer": true},
+    {"type": "tf", "q": "a false statement", "answer": false},
+    {"type": "mc", "q": "a question", "options": ["first", "second", "third"], "answer": "B"}
+  ],
   "segments": [ ...the segments described above... ]
 }"""
 
@@ -434,6 +441,29 @@ def strip_source_mentions(text: str) -> str:
     return " ".join(p for p in parts if not SOURCE_WORDS.search(p)).strip()
 
 
+def norm_questions(raw) -> list:
+    """Clean a list of reading questions: {type tf, q, answer bool} or {type mc, q, options[3], answer index 0-2}."""
+    out = []
+    for q in raw if isinstance(raw, list) else []:
+        if not isinstance(q, dict):
+            continue
+        text = clean_text(str(q.get("q", "")))
+        if not text:
+            continue
+        if q.get("type") == "tf":
+            a = q.get("answer")
+            if isinstance(a, str):
+                a = {"true": True, "t": True, "yes": True, "false": False, "f": False, "no": False}.get(a.strip().lower())
+            if isinstance(a, bool):
+                out.append({"type": "tf", "q": text, "answer": a})
+        elif q.get("type") == "mc":
+            opts = [clean_text(str(o)) for o in q.get("options", [])] if isinstance(q.get("options"), list) else []
+            a = str(q.get("answer", "")).strip().upper()[:1]
+            if len(opts) == 3 and all(opts) and a in ("A", "B", "C"):
+                out.append({"type": "mc", "q": text, "options": opts, "answer": "ABC".index(a)})
+    return out
+
+
 def validate_script(s: dict, check_length: bool = True, serial_k: int | None = None) -> tuple[bool, str]:
     segs = s.get("segments")
     if not isinstance(segs, list) or len(segs) < 10:
@@ -479,6 +509,9 @@ def validate_script(s: dict, check_length: bool = True, serial_k: int | None = N
     if len(vocab_words) < 3:
         return False, "need 4 vocab segments with a word each"
     s["new_words"] = vocab_words
+    s["vocab_items"] = [{"word": x["word"], "meaning": x["meaning"], "example": x["example"]}
+                        for x in segs if str(x.get("id", "")).startswith("vocab")]
+    s["reading_questions"] = norm_questions(s.get("reading_questions"))
     s["_words"] = words
     s["_dialogue_lines"] = sum(1 for seg in segs for x in seg.get("lines", [])
                                if x["speaker"] in ("A", "B"))
@@ -516,6 +549,9 @@ def generate_script(today, weather, news, plan, history) -> dict:
         if ok and attempt < 2 and script["_dialogue_lines"] < min_dialogue:
             ok, why = False, (f"the story needs more conversation between speakers A and B "
                               f"({min_dialogue} or more lines with speaker A or B in total)")
+        if ok and attempt < 2 and len(script.get("reading_questions", [])) < 3:
+            ok, why = False, ("the JSON needs \"reading_questions\": three valid questions (two tf with a true/false "
+                              "answer and one mc with exactly three options and an answer letter A, B or C)")
         if ok:
             log(f"[info] script ok: {script['_words']} words, "
                 f"{script['_dialogue_lines']} dialogue lines, title: {script.get('title')}")
@@ -751,6 +787,9 @@ CUES = {
               (0.32, "E5", 0.18, 1.0, "marimba"), (0.48, "G4", 0.18, 1.0, "marimba"),
               (0.64, "G5", 0.18, 1.0, "marimba"), (0.80, "E5", 0.18, 1.0, "marimba"),
               (1.00, "C6", 0.6, 1.0, "glock"), (1.00, "C5", 0.6, 0.5, "glock")], 0.8),
+    # vocabulary -> memory check: a questioning two-note "hmm?" bell
+    "review": ([(0.00, "E5", 0.3, 1.0, "marimba"), (0.22, "A5", 0.3, 1.0, "marimba"),
+                (0.55, "C6", 0.7, 1.0, "glock"), (0.55, "E5", 0.7, 0.5, "glock")], 0.8),
     # math -> outro: gentle falling bells, "goodbye"
     "closing": ([(0.00, "G5", 0.4, 1.0, "bell"), (0.35, "E5", 0.4, 1.0, "bell"),
                  (0.70, "C5", 0.4, 1.0, "bell"), (1.05, "G4", 1.0, 1.0, "bell"),
@@ -758,7 +797,8 @@ CUES = {
 }
 CUE_FOR = {("greeting", "news"): "news", ("news", "story"): "story",
            ("story", "vocab"): "vocab", ("vocab", "math"): "math",
-           ("math", "outro"): "closing", ("vocab", "outro"): "closing"}
+           ("math", "outro"): "closing", ("vocab", "outro"): "closing",
+           ("vocab", "review"): "review", ("review", "math"): "math", ("review", "outro"): "closing"}
 
 
 def _tone(freq: float, dur: float, sr: int, vol: float = 1.0, timbre: str = "bell"):
@@ -843,6 +883,8 @@ def segment_pieces(seg: dict):
                 ("teacher", w, "normal", 600),
                 ("teacher", f"{seg['meaning']} {seg['example']}", "normal", 450),
                 ("teacher", f"Say it with me: {w}.", "normal", 250)]
+    if seg.get("pieces"):                     # memory check: ready-made (role, text, style, gap) pieces
+        return [tuple(p) for p in seg["pieces"]]
     if seg.get("zh_pieces"):                  # multiplication practice, spoken in Taiwan Mandarin
         return [("math", text, "normal", gap) for text, gap in seg["zh_pieces"]]
     if seg.get("lines"):                      # story with narrator and character voices
@@ -1359,9 +1401,18 @@ def write_feed(history: dict) -> None:
         else:
             pub = format_datetime(dt.datetime.combine(d, dt.time(0, 5), TZ))
         url = f"{SITE_URL}/{e['file']}"
+        desc, html_extra = e["summary"], ""
+        if e.get("page") and (SITE_DIR / e["page"]).exists():
+            desc += f" Read the text and try 3 questions: {SITE_URL}/{e['page']}"
+            html_extra += f'<p><a href="{ATTR(SITE_URL + "/" + e["page"])}">Read the text and try 3 questions</a></p>'
+        if e.get("weekly_sheet") and (SITE_DIR / e["weekly_sheet"]).exists():
+            desc += f" Weekly reading sheet (printable): {SITE_URL}/{e['weekly_sheet']}"
+            html_extra += f'<p><a href="{ATTR(SITE_URL + "/" + e["weekly_sheet"])}">Weekly reading sheet (printable)</a></p>'
+        link = f"\n      <link>{escape(SITE_URL + '/' + e['page'])}</link>" if html_extra and e.get("page") else ""
+        encoded = f"\n      <content:encoded><![CDATA[<p>{escape(e['summary'])}</p>{html_extra}]]></content:encoded>" if html_extra else ""
         items.append(f"""    <item>
       <title>{escape(e['title'])}</title>
-      <description>{escape(e['summary'])}</description>
+      <description>{escape(desc)}</description>{link}{encoded}
       <pubDate>{pub}</pubDate>
       <guid isPermaLink="false">{escape(e['date'])}-morning-english</guid>
       <enclosure url="{escape(url)}" length="{e['bytes']}" type="audio/mpeg"/>
@@ -1371,7 +1422,7 @@ def write_feed(history: dict) -> None:
     cover = ENV("COVER_URL")
     image = f'    <itunes:image href="{escape(cover)}"/>\n' if cover else ""
     xml = f"""<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/">
   <channel>
     <title>{escape(SHOW_TITLE)}</title>
     <link>{escape(SITE_URL)}</link>
@@ -1386,7 +1437,14 @@ def write_feed(history: dict) -> None:
 """
     (SITE_DIR / "feed.xml").write_text(xml, encoding="utf-8")
 
-    rows = "\n".join(f"<li>{escape(e['date'])} - {escape(e['title'])}</li>" for e in eps)
+    def _row(e):
+        r = f"{escape(e['date'])} - {escape(e['title'])}"
+        if e.get("page") and (SITE_DIR / e["page"]).exists():
+            r += f' &nbsp;<a href="{ATTR(e["page"])}">read</a>'
+        if e.get("weekly_sheet") and (SITE_DIR / e["weekly_sheet"]).exists():
+            r += f' &nbsp;<a href="{ATTR(e["weekly_sheet"])}">weekly sheet</a>'
+        return f"<li>{r}</li>"
+    rows = "\n".join(_row(e) for e in eps)
     (SITE_DIR / "index.html").write_text(
         f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{escape(SHOW_TITLE)}</title>
@@ -1404,6 +1462,307 @@ def prune(history: dict) -> None:
         if f"episodes/{f.name}" not in keep:
             f.unlink()
             log(f"[info] removed old episode {f.name}")
+    newest = sorted(history["episodes"], key=lambda e: e["date"], reverse=True)[:KEEP_EPISODES]
+    keep_pages = {e.get(k) for e in newest for k in ("page", "weekly_sheet")}
+    for d_ in ("episodes", "weekly"):
+        folder = SITE_DIR / d_
+        if folder.exists():
+            for f in folder.glob("*.html"):
+                if f"{d_}/{f.name}" not in keep_pages:
+                    f.unlink()
+    for e in history["episodes"]:                       # forget pages that no longer exist
+        for k in ("page", "weekly_sheet"):
+            if e.get(k) and not (SITE_DIR / e[k]).exists():
+                e.pop(k)
+
+
+# ---------- word review (spaced repetition) ----------
+def _mask(text: str, word: str) -> tuple[str, bool]:
+    new, n = re.subn(rf"\b{re.escape(word)}\w*\b", "blank", text, flags=re.I)
+    return new, n > 0
+
+
+def _vocab_pool(history: dict, today: dt.date) -> list:
+    out = []
+    for e in history["episodes"]:
+        if e["date"] >= today.isoformat():
+            continue
+        days = (today - dt.date.fromisoformat(e["date"])).days
+        for v in e.get("vocab", []):
+            if isinstance(v, dict) and v.get("word") and v.get("meaning") and v.get("example"):
+                out.append((days, v))
+    return out
+
+
+def review_plan(today: dt.date, history: dict):
+    """Daily: one word from 2-4 days ago and one from 5-9 days ago. Sunday: a game with up to 8 words of the week."""
+    rng = random.Random(today.toordinal() * 17 + 3)
+    pool = _vocab_pool(history, today)
+    if today.weekday() == 6:
+        week, seen = [], set()
+        for d, v in pool:
+            if d <= 7 and v["word"].lower() not in seen:
+                seen.add(v["word"].lower()); week.append(v)
+        if len(week) >= 4:
+            rng.shuffle(week)
+            return {"mode": "weekly", "words": week[:8]}
+    chosen = []
+    for lo, hi in ((2, 4), (5, 9)):
+        cands = [v for d, v in pool if lo <= d <= hi and v not in chosen]
+        if cands:
+            chosen.append(rng.choice(cands))
+    if not chosen:
+        cands = [v for d, v in pool if d <= 14]
+        chosen = rng.sample(cands, min(2, len(cands)))
+    return {"mode": "daily", "words": chosen} if chosen else None
+
+
+def review_segment(plan: dict) -> dict:
+    ws = plan["words"]; n = len(ws)
+    T = lambda text, gap=450: ("teacher", text, "normal", gap)  # noqa: E731
+    pieces = []
+
+    def riddle(v):
+        m, ok = _mask(v["meaning"], v["word"])
+        return m if ok else f"Which word means: {v['meaning']}"
+
+    def reveal(v, example=True):
+        out = [T(f"{v['word']}.", 400), ("teacher", spell_text(v["word"]), "spell", 600)]
+        if example:
+            out.append(T(f"For example: {v['example']}", 600))
+        return out
+
+    if plan["mode"] == "daily":
+        pieces.append(T("Quick memory check! Do you remember these words from the last few days?", 500))
+        for i, v in enumerate(ws):
+            pieces.append(T(f"Word {['one', 'two'][i]}. Which word fits in the blank? {riddle(v)}", 5000))
+            pieces += reveal(v)
+        pieces.append(T("Great memory!", 300))
+    else:
+        w = lambda i: ws[i % n]  # noqa: E731
+        pieces.append(T("It is Sunday, so it is time for our weekly word game! Let's see how many words from this week you remember.", 700))
+        pieces.append(T("Round one: guess the word. I will say what it means, with a blank. Which word fits?", 500))
+        for i in range(3):
+            pieces.append(T(riddle(w(i)), 6000)); pieces += reveal(w(i), example=False)
+        pieces.append(T("Round two: fill in the blank. Which word is missing from the sentence?", 500))
+        for i in range(3, 6):
+            v = w(i); m, ok = _mask(v["example"], v["word"])
+            pieces.append(T(m if ok else riddle(v), 6000)); pieces += reveal(v, example=False)
+        pieces.append(T("Round three: the spelling challenge. Listen to the word, then spell it out loud.", 500))
+        for i in range(6, 8):
+            v = w(i)
+            pieces.append(T(f"Spell this word: {v['word']}.", 7000))
+            pieces.append(T("The spelling is:", 250)); pieces.append(("teacher", spell_text(v["word"]), "spell", 600))
+            pieces.append(T(f"{v['word']}.", 500))
+        a, b = w(0), w(3)
+        pieces.append(T(f"Last round: make a sentence. Use two words in one sentence: {a['word']}, and {b['word']}.", 9000))
+        pieces.append(T(f"Well done! Here is one idea: {a['example']}", 400))
+        pieces.append(T("You are a word star! See you next time.", 300))
+    return {"id": "review", "pieces": pieces, "text": "", "pause_after": 0.6}
+
+
+def add_review(script: dict, seg: dict) -> dict:
+    import copy
+    out = copy.deepcopy(script)
+    segs = out["segments"]
+    i = max((k for k, x in enumerate(segs) if str(x.get("id", "")).startswith("vocab")), default=len(segs) - 2)
+    segs.insert(i + 1, seg)
+    return out
+
+
+# ---------- reading pages (every episode) and the Sunday worksheet ----------
+PAGE_CSS = """
+body{font:18px/1.6 -apple-system,system-ui,sans-serif;max-width:720px;margin:0 auto;padding:16px;color:#1c1c1e;background:#fff}
+h1{font-size:1.5em;margin:.2em 0}h2{font-size:1.15em;margin-top:1.6em;border-bottom:2px solid #eee;padding-bottom:.2em}
+.meta{color:#666;font-size:.9em}.tip{background:#f2f7ff;border-radius:10px;padding:10px 14px;margin:14px 0}
+.a,.b{border-left:4px solid #9ab;padding-left:10px;margin:.4em 0}.b{border-color:#e9a}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #eee;padding:6px;text-align:left;vertical-align:top}
+.q{margin:14px 0}.q button{font:inherit;margin:4px 6px 4px 0;padding:6px 14px;border-radius:18px;border:1px solid #bbb;background:#fafafa}
+.q button.right{background:#c8f0cf;border-color:#5a5}.q button.wrong{background:#ffd6d6;border-color:#c66}.fb{min-height:1.4em;color:#555}
+details{margin-top:20px}.src{color:#888;font-size:.8em;margin-top:2em}
+@media (prefers-color-scheme:dark){body{background:#111;color:#eee}.tip{background:#1d2633}h2{border-color:#333}td,th{border-color:#333}.q button{background:#222;color:#eee;border-color:#555}.meta{color:#aaa}}
+@media print{.q button{border:1px solid #999}details{display:block}}
+"""
+ATTR = lambda x: escape(str(x), {'"': "&quot;"})  # noqa: E731
+
+
+def _q_html(i: int, q: dict) -> str:
+    if q["type"] == "tf":
+        btns = "".join(f'<button data-ok="{1 if q["answer"] == v else 0}">{lab}</button>'
+                       for lab, v in (("True", True), ("False", False)))
+    else:
+        btns = "".join(f'<button data-ok="{1 if q["answer"] == k else 0}">{"ABC"[k]}. {escape(o)}</button><br>'
+                       for k, o in enumerate(q["options"]))
+    return f'<div class="q"><b>{i}.</b> {escape(q["q"])}<br>{btns}<div class="fb"></div></div>'
+
+
+def _answer_text(q: dict) -> str:
+    if q["type"] == "tf":
+        return "True" if q["answer"] else "False"
+    return f'{"ABC"[q["answer"]]}. {q["options"][q["answer"]]}'
+
+
+def write_episode_page(date: str, title: str, script: dict, has_news: bool) -> str:
+    segs = script["segments"]
+    news = next((x["text"] for x in segs if x.get("id") == "news"), "") if has_news or script.get("news_used") else ""
+    story = []
+    for x in segs:
+        if str(x.get("id", "")).startswith("story"):
+            for ln in x.get("lines", []):
+                cls = {"A": "a", "B": "b"}.get(ln["speaker"], "")
+                story.append(f'<p class="{cls}">{escape(ln["text"])}</p>' if cls else f'<p>{escape(ln["text"])}</p>')
+    vocab = "".join(f'<tr><td><b>{escape(v["word"])}</b></td><td>{escape(v["meaning"])}<br><i>{escape(v["example"])}</i></td></tr>'
+                    for v in script.get("vocab_items", []))
+    qs = script.get("reading_questions", [])
+    qhtml = "".join(_q_html(i, q) for i, q in enumerate(qs, 1))
+    ans = "".join(f"<li>{escape(_answer_text(q))}</li>" for q in qs)
+    html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{escape(title)}</title><style>{PAGE_CSS}</style></head><body>
+<h1>{escape(title)}</h1><div class="meta">{escape(date)}</div>
+<div class="tip">Listen first. Then read along and try the three questions.</div>
+{"<h2>News</h2><p>" + escape(news) + "</p>" if news else ""}
+<h2>Story</h2>{"".join(story)}
+<h2>Words</h2><table>{vocab}</table>
+{"<h2>Questions</h2>" + qhtml + "<details><summary>Show answers</summary><ol>" + ans + "</ol></details>" if qs else ""}
+{'<div class="src">News adapted from BBC Newsround.</div>' if news else ""}
+<script>document.querySelectorAll('.q').forEach(function(q){{q.querySelectorAll('button').forEach(function(b){{b.onclick=function(){{
+var ok=b.dataset.ok==='1';b.classList.add(ok?'right':'wrong');q.querySelector('.fb').textContent=ok?'Correct!':'Not quite. Read the text again.';}};}});}});</script>
+</body></html>"""
+    rel = f"episodes/{date}.html"
+    (SITE_DIR / rel).write_text(html, encoding="utf-8")
+    return rel
+
+
+def week_words(today: dt.date, history: dict, script: dict) -> list:
+    words, seen = [], set()
+    for e in history["episodes"]:
+        if 0 < (today - dt.date.fromisoformat(e["date"])).days <= 6:
+            for w in e.get("new_words", []):
+                if w.lower() not in seen:
+                    seen.add(w.lower()); words.append(w.lower())
+    for w in script.get("new_words", []):
+        if w.lower() not in seen:
+            seen.add(w.lower()); words.append(w.lower())
+    return words
+
+
+SAMPLE_WEEKLY = {
+    "title": "A Day at the Harbour",
+    "passage": ("Mia and her dad went to the harbour early on Saturday morning. The sun was just coming up and the boats were "
+                "moving slowly on the water.\n\nA fisherman called Mr Lee showed them his small blue boat. He had been a fisherman for "
+                "thirty years. \"The sea is never the same two days in a row,\" he said with a smile."),
+    "questions": [
+        {"type": "tf", "q": "Mia went to the harbour in the evening.", "answer": False},
+        {"type": "tf", "q": "Mr Lee has been a fisherman for thirty years.", "answer": True},
+        {"type": "mc", "q": "What colour is Mr Lee's boat?", "options": ["Red", "Blue", "Green"], "answer": 1},
+        {"type": "mc", "q": "What did Mr Lee say about the sea?", "options": ["It is always calm", "It changes every day", "It is too cold"], "answer": 1},
+        {"type": "mc", "q": "How did Mr Lee feel?", "options": ["Friendly", "Angry", "Afraid"], "answer": 0}],
+    "cloze": [{"text": "We took a long ____ by train.", "answer": "journey"}, {"text": "Please buy a ____ at the desk.", "answer": "ticket"},
+              {"text": "The train stopped at the ____.", "answer": "platform"}, {"text": "The ____ made a loud noise.", "answer": "engine"},
+              {"text": "Can you ____ the door, please?", "answer": "open"}],
+    "writing": "Write an email of about 40 words to a friend. Tell your friend about a place you like to visit.",
+}
+
+WEEKLY_SYSTEM = """You write a one-page reading worksheet for a 10-year-old learner of English in Taiwan who is preparing for the Cambridge B1 Preliminary (PET) exam. Use clear B1-level English, with mostly A2 sentences. Everything must be safe, calm and positive. Never invent facts about real people or places; an invented story with invented characters is best.
+
+Output ONLY valid JSON in exactly this shape:
+{"title": "short title",
+ "passage": "200 to 250 words, in 3 or 4 short paragraphs separated by a blank line, linking two or more of the week's subjects",
+ "questions": [
+   {"type": "tf", "q": "statement", "answer": true},
+   {"type": "tf", "q": "statement", "answer": false},
+   {"type": "mc", "q": "question", "options": ["a", "b", "c"], "answer": "A"},
+   {"type": "mc", "q": "question", "options": ["a", "b", "c"], "answer": "B"},
+   {"type": "mc", "q": "question", "options": ["a", "b", "c"], "answer": "C"}],
+ "cloze": [{"text": "a sentence with one blank written as ____", "answer": "word"}, ...exactly 5 items...],
+ "writing": "one writing task for about 40 words, for example a short email to a friend, using at least two of the week's words"}
+Rules: each answer in the questions must be clearly stated in the passage, and the questions follow the order of the passage. The 5 cloze answers must be 5 DIFFERENT words taken exactly from the given word list; each sentence has exactly one blank and only that word fits. The cloze sentences do not need to relate to the passage."""
+
+
+def _valid_weekly(d, words) -> tuple[bool, str]:
+    if not isinstance(d, dict):
+        return False, "not an object"
+    passage = clean_text(str(d.get("passage", "")).replace("\n\n", "\u2029")).replace("\u2029", "\n\n")
+    if not 140 <= len(passage.split()) <= 330:
+        return False, f"the passage has {len(passage.split())} words; it must have 200 to 250"
+    qs = norm_questions(d.get("questions"))
+    if len(qs) != 5:
+        return False, "need exactly 5 valid questions (2 tf, 3 mc)"
+    cloze, seen = [], set()
+    for c in d.get("cloze", []) if isinstance(d.get("cloze"), list) else []:
+        a = clean_text(str(c.get("answer", ""))).lower() if isinstance(c, dict) else ""
+        raw = str(c.get("text", "")) if isinstance(c, dict) else ""
+        t = clean_text(raw.replace("____", "@@")).replace("@@", "____")        # clean_text would strip underscores
+        if a in words and a not in seen and raw.count("____") == 1 and t.count("____") == 1:
+            seen.add(a); cloze.append({"text": t, "answer": a})
+    if len(cloze) < min(5, len(words)):
+        return False, "need 5 cloze sentences, each with one blank and a different word from the list"
+    d.update(passage=passage, questions=qs, cloze=cloze[:5], title=clean_text(str(d.get("title", "Weekly Reading"))) or "Weekly Reading",
+             writing=clean_text(str(d.get("writing", ""))))
+    if not d["writing"]:
+        return False, "missing writing task"
+    return True, "ok"
+
+
+def generate_weekly_sheet(today: dt.date, history: dict, script: dict, dry_run: bool):
+    words = week_words(today, history, script)
+    if dry_run:
+        return dict(SAMPLE_WEEKLY)
+    if len(words) < 5:
+        log(f"[info] only {len(words)} words this week, so no worksheet today")
+        return None
+    subjects = [e.get("subject", "") for e in history["episodes"] if 0 < (today - dt.date.fromisoformat(e["date"])).days <= 6]
+    subjects = [x for x in subjects + [script.get("subject", "")] if x]
+    import anthropic
+    client = anthropic.Anthropic(timeout=180, max_retries=2)
+    prompt = (f"This week's subjects: {', '.join(subjects)}.\nWord list (use exactly 5 of these for the cloze answers): "
+              f"{', '.join(words)}.\nWrite the worksheet now.")
+    feedback = ""
+    for attempt in range(2):
+        try:
+            msg = client.messages.create(model=CLAUDE_MODEL, max_tokens=3000, system=WEEKLY_SYSTEM,
+                                         messages=[{"role": "user", "content": prompt + feedback}])
+            d = extract_json("".join(b.text for b in msg.content if b.type == "text"))
+            ok, why = _valid_weekly(d, set(words))
+        except Exception as e:  # noqa: BLE001
+            ok, why, d = False, f"invalid ({e})", None
+        if ok:
+            d["words"] = words
+            return d
+        log(f"[warn] worksheet attempt {attempt + 1} rejected: {why}")
+        feedback = f"\n\nYour previous attempt was rejected: {why}. Fix this and output the JSON again."
+    return None
+
+
+def write_weekly_page(date: str, sheet: dict) -> str:
+    qs = sheet["questions"]
+    qlines = []
+    for i, q in enumerate(qs, 1):
+        if q["type"] == "tf":
+            qlines.append(f"<p><b>{i}.</b> {escape(q['q'])} &nbsp; <b>True / False</b></p>")
+        else:
+            opts = "<br>".join(f"{'ABC'[k]}. {escape(o)}" for k, o in enumerate(q["options"]))
+            qlines.append(f"<p><b>{i}.</b> {escape(q['q'])}<br>{opts}</p>")
+    bank = sorted(c["answer"] for c in sheet["cloze"])
+    cloze = "".join(f"<p><b>{i}.</b> {escape(c['text'])}</p>" for i, c in enumerate(sheet["cloze"], 1))
+    passage = "".join(f"<p>{escape(p)}</p>" for p in sheet["passage"].split("\n\n"))
+    key = "".join(f"<li>{escape(_answer_text(q))}</li>" for q in qs)
+    ckey = "".join(f"<li>{escape(c['answer'])}</li>" for c in sheet["cloze"])
+    lines = "<div style='border-bottom:1px solid #999;height:30px'></div>" * 6
+    html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Weekly Reading - {escape(date)}</title><style>{PAGE_CSS}
+@page{{size:A4;margin:16mm}}.pb{{page-break-before:always}}body{{font-size:16px}}</style></head><body>
+<h1>{escape(sheet['title'])}</h1><div class="meta">Weekly reading sheet, {escape(date)} &nbsp; Name: ____________________</div>
+<h2>Part 1. Read the text</h2>{passage}
+<h2>Part 2. Questions</h2>{"".join(qlines)}
+<h2>Part 3. Fill in the blanks</h2><p><b>Word bank:</b> {escape(', '.join(bank))}</p>{cloze}
+<h2>Part 4. Writing</h2><p>{escape(sheet['writing'])}</p>{lines}
+<div class="pb"><h2>Answers</h2><p><b>Part 2</b></p><ol>{key}</ol><p><b>Part 3</b></p><ol>{ckey}</ol></div>
+</body></html>"""
+    rel = f"weekly/{date}.html"
+    (SITE_DIR / "weekly").mkdir(parents=True, exist_ok=True)
+    (SITE_DIR / rel).write_text(html, encoding="utf-8")
+    return rel
 
 
 # ---------- main ----------
@@ -1482,7 +1841,18 @@ def main() -> None:
         log(f"[info] maths voice service: {prov}" + (f" ({AZURE_MATH_VOICE})" if prov == "azure" else ""))
         if not math_voice_ok(math_segment(mplan)):
             mplan = None
-    audio_script = add_math(script, mplan) if mplan else script
+    if args.dry_run and not script.get("reading_questions"):
+        script["reading_questions"] = [
+            {"type": "tf", "q": "Leo and Mia are at the station.", "answer": True},
+            {"type": "tf", "q": "The train was slow.", "answer": False},
+            {"type": "mc", "q": "How did they feel at the end?", "options": ["Sad", "Happy", "Angry"], "answer": 1}]
+        script["vocab_items"] = [{"word": x["word"], "meaning": x["meaning"], "example": x["example"]}
+                                 for x in script["segments"] if str(x.get("id", "")).startswith("vocab")]
+    rplan = review_plan(today, history)
+    if rplan:
+        log(f"[info] word review ({rplan['mode']}): {[v['word'] for v in rplan['words']]}")
+    audio_script = add_review(script, review_segment(rplan)) if rplan else script
+    audio_script = add_math(audio_script, mplan) if mplan else audio_script
     audio = synthesize(audio_script, args.dry_run)
 
     rel = f"episodes/{today.isoformat()}.mp3"
@@ -1519,7 +1889,22 @@ def main() -> None:
         "news_headline": script.get("news_headline", "") if script.get("news_used") else "",
         "summary": summary, "duration_sec": duration, "bytes": out.stat().st_size,
         "published_at": now.isoformat(timespec="seconds"),
+        "vocab": script.get("vocab_items", []),
+        "reading_questions": script.get("reading_questions", []),
+        "reviewed": [v["word"] for v in rplan["words"]] if rplan else [],
     }
+    try:                                                 # reading page: nice to have, never blocks the episode
+        entry["page"] = write_episode_page(today.isoformat(), entry["title"], script, bool(script.get("news_used")))
+    except Exception as e:  # noqa: BLE001
+        log(f"[warn] reading page failed: {e}")
+    if today.weekday() == 6:
+        try:
+            sheet = generate_weekly_sheet(today, history, script, args.dry_run)
+            if sheet:
+                entry["weekly_sheet"] = write_weekly_page(today.isoformat(), sheet)
+                log(f"[info] wrote weekly sheet {entry['weekly_sheet']}")
+        except Exception as e:  # noqa: BLE001
+            log(f"[warn] weekly sheet failed: {e}")
     if serial and not args.dry_run:
         st = history.get("serial") or {}
         if serial["k"] == 1:
